@@ -137,3 +137,89 @@ where
 
     (ra, rb)
 }
+
+/// Context passed to the closures of [`join_context`].
+#[derive(Debug, Clone, Copy)]
+pub struct FnContext {
+    migrated: bool,
+}
+
+impl FnContext {
+    /// Returns `true` if the closure was called from a different thread than
+    /// it was provided from.
+    ///
+    /// Only the `rayon` backend reports migration. Other backends always
+    /// return `false`.
+    #[inline]
+    pub fn migrated(&self) -> bool {
+        self.migrated
+    }
+}
+
+/// Identical to [`join`], except that the closures have a parameter that
+/// provides context for the way the closure has been called, especially
+/// indicating whether they're executing on a different thread than where
+/// [`join_context`] was called.
+///
+/// With the `rayon` feature, this calls [`rayon::join_context`]. With other
+/// backends, this calls [`join`] and [`FnContext::migrated`] always returns
+/// `false`.
+pub fn join_context<A, B, RA, RB>(oper_a: A, oper_b: B) -> (RA, RB)
+where
+    A: Send + FnOnce(FnContext) -> RA,
+    B: Send + FnOnce(FnContext) -> RB,
+    RA: Send,
+    RB: Send,
+{
+    #[cfg(feature = "rayon")]
+    {
+        rayon::join_context(
+            |ctx| {
+                oper_a(FnContext {
+                    migrated: ctx.migrated(),
+                })
+            },
+            |ctx| {
+                oper_b(FnContext {
+                    migrated: ctx.migrated(),
+                })
+            },
+        )
+    }
+
+    #[cfg(not(feature = "rayon"))]
+    {
+        join(
+            || oper_a(FnContext { migrated: false }),
+            || oper_b(FnContext { migrated: false }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_context_returns_both_results() {
+        let (a, b) = join_context(|_| 1, |_| 2);
+        assert_eq!((a, b), (1, 2));
+    }
+
+    /// Called from outside the rayon pool, `rayon::join_context` injects the
+    /// job into the pool, so `oper_a` runs on a different thread.
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn join_context_reports_rayon_migration() {
+        let (a, _) = join_context(|ctx| ctx.migrated(), |_| ());
+        assert!(a);
+    }
+
+    #[cfg(not(feature = "rayon"))]
+    #[test]
+    fn join_context_never_migrates_without_rayon() {
+        let (a, b) = join_context(|ctx| ctx.migrated(), |ctx| ctx.migrated());
+        assert!(!a);
+        assert!(!b);
+    }
+}
