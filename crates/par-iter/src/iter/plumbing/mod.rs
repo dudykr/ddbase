@@ -5,7 +5,7 @@
 //!
 //! [r]: https://github.com/rayon-rs/rayon/blob/main/src/iter/plumbing/README.md
 
-use par_core::join;
+use par_core::join_context;
 
 use super::IndexedParallelIterator;
 
@@ -413,9 +413,25 @@ where
             let mid = len / 2;
             let (left_producer, right_producer) = producer.split_at(mid);
             let (left_consumer, right_consumer, reducer) = consumer.split_at(mid);
-            let (left_result, right_result) = join(
-                || helper(mid, false, splitter, left_producer, left_consumer),
-                || helper(len - mid, false, splitter, right_producer, right_consumer),
+            let (left_result, right_result) = join_context(
+                |context| {
+                    helper(
+                        mid,
+                        context.migrated(),
+                        splitter,
+                        left_producer,
+                        left_consumer,
+                    )
+                },
+                |context| {
+                    helper(
+                        len - mid,
+                        context.migrated(),
+                        splitter,
+                        right_producer,
+                        right_consumer,
+                    )
+                },
             );
             reducer.reduce(left_result, right_result)
         } else {
@@ -455,9 +471,9 @@ where
                 let (reducer, left_consumer, right_consumer) =
                     (consumer.to_reducer(), consumer.split_off_left(), consumer);
                 let bridge = bridge_unindexed_producer_consumer;
-                let (left_result, right_result) = join(
-                    || bridge(false, splitter, left_producer, left_consumer),
-                    || bridge(false, splitter, right_producer, right_consumer),
+                let (left_result, right_result) = join_context(
+                    |context| bridge(context.migrated(), splitter, left_producer, left_consumer),
+                    |context| bridge(context.migrated(), splitter, right_producer, right_consumer),
                 );
                 reducer.reduce(left_result, right_result)
             }
